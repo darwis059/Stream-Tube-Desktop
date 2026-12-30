@@ -191,9 +191,10 @@ folder with `libmpv-2.dll` beside it. It doesn't need the Visual C++ runtime.
 After you extract a build with portable update support, use *Settings → About*
 for future updates. Stream Tube replaces the app files in that folder and
 restarts with the same settings and history.
-To keep settings, history and subscriptions in that folder too (for a USB drive,
-or moving between computers), put an empty `portable.txt` next to `streamtube.exe`:
-everything is then stored in a `Data` folder beside it instead of `%APPDATA%`.
+This fork always keeps settings, history and subscriptions in a `Data` folder
+beside `streamtube.exe` instead of `%APPDATA%`, so extract it to a writable folder.
+To bring over an existing profile, close the app and copy the contents of
+`%APPDATA%\StreamTube` into `Data`.
 Older PCs whose graphics driver has no Vulkan support (for example Intel HD 4000)
 work too: the app carries its own Vulkan loader for libmpv and uses it only when
 Windows doesn't have one.
@@ -316,15 +317,14 @@ It lands in `dist\`. On Linux, install the packages listed in
 
 ## Where things are stored
 
-History and subscriptions go in `%APPDATA%\StreamTube\streamtube.db` on
+History and subscriptions go in `Data\streamtube.db` beside `streamtube.exe` on
 Windows and `~/.local/share/StreamTube/streamtube.db` on Linux. Settings (content
 filters, SponsorBlock choices and everything else) are kept in `settings.json` in the
 same folder, so they survive updates and signing out. If the database is ever
 damaged, it is rebuilt from what can still be read at the next start, and the
 damaged file is kept beside it. Set `STREAMTUBE_DATA_DIR` to keep everything
-somewhere else. On Windows, a `portable.txt` next to `streamtube.exe` keeps it all
-in a `Data` folder beside the app instead (`STREAMTUBE_DATA_DIR` wins if both are set).
-If you used the app back when it was called Ferrotube, your old data is moved
+somewhere else, on Windows too.
+If you used the app on Linux back when it was called Ferrotube, your old data is moved
 over automatically on first launch.
 
 ## Project layout

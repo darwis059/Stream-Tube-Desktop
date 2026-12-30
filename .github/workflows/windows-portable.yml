@@ -1,0 +1,137 @@
+name: Windows Portable
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: pwsh
+
+env:
+  CARGO_INCREMENTAL: "0"
+  # the same pinned libmpv and Vulkan loader as windows.yml
+  MPV_URL: https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261111/mpv-dev-x86_64-20261111-git-bcde6b93cc.7z
+  MPV_SHA256: 273c079b11ea5575822f972756f4c9a71149a5c10130353abeb8586738938452
+  VULKAN_LOADER_TAG: v1.3.296
+
+jobs:
+  app:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build
+        run: cargo build --release --locked
+      - uses: actions/upload-artifact@v7
+        with:
+          name: intermediate-app
+          path: target/release/streamtube.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Test
+        run: cargo test --release --locked
+
+  libraries:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Get libmpv
+        run: |
+          Invoke-WebRequest -Uri $env:MPV_URL -OutFile mpv.7z
+          $hash = (Get-FileHash mpv.7z -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne $env:MPV_SHA256) { throw "libmpv archive checksum mismatch: $hash" }
+          New-Item -ItemType Directory -Force out/vulkan | Out-Null
+          7z e -y mpv.7z libmpv-2.dll -oout | Out-Null
+          Get-Item out/libmpv-2.dll
+      - name: Build the Vulkan loader
+        run: |
+          git clone --quiet --depth 1 --branch $env:VULKAN_LOADER_TAG https://github.com/KhronosGroup/Vulkan-Loader.git vulkan-loader
+          cmake -S vulkan-loader -B vulkan-loader/build -A x64 -D UPDATE_DEPS=ON -D BUILD_TESTS=OFF -D CMAKE_BUILD_TYPE=Release
+          if ($LASTEXITCODE -ne 0) { throw "cmake configure failed" }
+          cmake --build vulkan-loader/build --config Release --target vulkan
+          if ($LASTEXITCODE -ne 0) { throw "Vulkan loader build failed" }
+          $dll = Get-ChildItem -Recurse vulkan-loader/build -Filter vulkan-1.dll | Select-Object -First 1
+          Copy-Item $dll.FullName out/vulkan/vulkan-1.dll
+          Copy-Item vulkan-loader/LICENSE.txt out/vulkan/LICENSE.txt
+      - name: Check libmpv loads with the bundled Vulkan loader
+        run: |
+          Add-Type -Namespace Native -Name K32 -MemberDefinition '[DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)] public static extern IntPtr LoadLibraryW(string p);'
+          foreach ($p in 'out/vulkan/vulkan-1.dll', 'out/libmpv-2.dll') {
+            if ([Native.K32]::LoadLibraryW((Resolve-Path $p).Path) -eq [IntPtr]::Zero) {
+              throw "$p did not load: $([Runtime.InteropServices.Marshal]::GetLastWin32Error())"
+            }
+          }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: intermediate-libraries
+          path: out/
+          if-no-files-found: error
+          retention-days: 1
+
+  package:
+    needs: [app, test, libraries]
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: intermediate-*
+          merge-multiple: true
+          path: portable
+      - name: Stage portable files
+        run: |
+          Copy-Item README.md portable/
+          Copy-Item LICENSE portable/LICENSE.txt
+          # streamtube.portable: the in-app updater treats this folder as a portable copy.
+          # portable.txt: upstream builds installed by that updater keep using Data too.
+          New-Item -ItemType File portable/streamtube.portable, portable/portable.txt | Out-Null
+          $bytes = [IO.File]::ReadAllBytes((Resolve-Path portable/streamtube.exe).Path)
+          $pe = [BitConverter]::ToInt32($bytes, 0x3C)
+          if ([BitConverter]::ToUInt16($bytes, $pe + 4) -ne 0x8664) { throw 'Expected a Windows x64 executable' }
+      # without portable.txt, so this checks the patched default and not the marker
+      - name: Launch and check the profile location
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'launch'
+          Copy-Item -Recurse portable $dir
+          Remove-Item (Join-Path $dir 'portable.txt')
+          $p = Start-Process (Join-Path $dir 'streamtube.exe') -WorkingDirectory $env:RUNNER_TEMP -PassThru
+          $db = Join-Path $dir 'Data/streamtube.db'
+          for ($i = 0; $i -lt 60 -and -not (Test-Path $db); $i++) { Start-Sleep -Milliseconds 500 }
+          Start-Sleep -Seconds 5
+          "Still running after launch: $(-not $p.HasExited)"
+          if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+          Get-ChildItem (Join-Path $dir 'Data') -ErrorAction SilentlyContinue
+          if (-not (Test-Path $db)) { throw 'Data/streamtube.db was not created beside the executable' }
+          if (Test-Path (Join-Path $env:APPDATA 'StreamTube')) { throw 'The app wrote to APPDATA' }
+      - name: Write checksums
+        run: |
+          $root = (Resolve-Path portable).Path
+          $lines = Get-ChildItem $root -File -Recurse | Sort-Object FullName | ForEach-Object {
+            $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $([IO.Path]::GetRelativePath($root, $_.FullName).Replace('\', '/'))"
+          }
+          $lines | Set-Content portable/SHA256SUMS.txt -Encoding ascii
+          $lines
+      - uses: actions/upload-artifact@v7
+        with:
+          name: StreamTube-windows-x64-portable
+          path: portable/
+          if-no-files-found: error

@@ -570,14 +570,34 @@ fn make_private(dir: &std::path::Path) {
 #[cfg(not(unix))]
 fn make_private(_dir: &std::path::Path) {}
 
-/// The "Data" folder next to the executable, when a `portable.txt` sits beside it.
+/// The "Data" folder next to the executable: always on Windows in this fork, and
+/// elsewhere when a `portable.txt` sits beside the executable.
 /// (The release zip's `streamtube.portable` only tells the updater how the app
 /// was installed; it doesn't move the profile.)
 #[cfg_attr(test, allow(dead_code))]
 pub fn portable_data_dir() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
+    portable_data_dir_for(&std::env::current_exe().ok()?)
+}
+
+fn portable_data_dir_for(exe: &std::path::Path) -> Option<PathBuf> {
     let dir = exe.parent()?;
-    dir.join("portable.txt").is_file().then(|| dir.join("Data"))
+    (cfg!(windows) || dir.join("portable.txt").is_file()).then(|| dir.join("Data"))
+}
+
+#[cfg(test)]
+mod portable_tests {
+    use super::portable_data_dir_for;
+
+    #[test]
+    fn profile_is_beside_the_executable() {
+        let dir = std::env::temp_dir().join(format!("st-portable-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("streamtube.exe");
+        assert_eq!(portable_data_dir_for(&exe), cfg!(windows).then(|| dir.join("Data")));
+        std::fs::write(dir.join("portable.txt"), []).unwrap();
+        assert_eq!(portable_data_dir_for(&exe), Some(dir.join("Data")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
 
 pub fn data_dir() -> PathBuf {
@@ -607,9 +627,9 @@ pub fn data_dir() -> PathBuf {
 
 #[cfg(not(test))]
 fn system_data_dir() -> PathBuf {
-    // portable mode (#371): with a portable.txt next to the executable, everything
-    // stays in a "Data" folder beside it, so the folder can move between drives
-    // and computers
+    // portable mode (#371; always on for Windows in this fork): everything
+    // stays in a "Data" folder beside the executable, so the folder can move
+    // between drives and computers
     if let Some(d) = portable_data_dir() {
         let _ = std::fs::create_dir_all(&d);
         return d;
